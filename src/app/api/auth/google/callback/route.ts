@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { prisma } from '@/lib/server/prisma'
-import { env, GOOGLE_SCOPES } from '@/lib/server/env'
+import { credentialsForBay, env, GOOGLE_SCOPES } from '@/lib/server/env'
 import { encrypt, hashPassword, hashToken, randomToken } from '@/lib/server/crypto'
 import { startSession } from '@/lib/server/session'
 import { exchangeCode, fetchProfile, syncQuota } from '@/lib/server/providers/google'
@@ -39,6 +39,18 @@ export async function GET(req: NextRequest) {
     // Resolve the owner: an existing session for connect, upsert for login.
     let userId = stateRow.userId
     if (!userId) {
+      // A Google account that is already installed as a drive belongs to the
+      // user who installed it. Signing in with ANY of your drives must land
+      // you in that same array, not create a fresh, empty user keyed by that
+      // drive's email.
+      const installed = await prisma.connectedAccount.findFirst({
+        where: { provider: 'google_drive', providerAccountId: profile.id },
+        orderBy: { createdAt: 'asc' },
+        select: { userId: true },
+      })
+      if (installed) userId = installed.userId
+    }
+    if (!userId) {
       if (env.ALLOWED_EMAIL && env.ALLOWED_EMAIL.toLowerCase() !== profile.email.toLowerCase()) {
         const existing = await prisma.user.findUnique({ where: { email: profile.email }, select: { id: true } })
         if (!existing) return back('/login', { error: 'Sign-ups are closed on this instance.' })
@@ -62,6 +74,19 @@ export async function GET(req: NextRequest) {
     const existingAccount = await prisma.connectedAccount.findUnique({
       where: { userId_provider_providerAccountId: { userId, provider: 'google_drive', providerAccountId: profile.id } },
     })
+
+    // Sign-in always runs on bay 1's OAuth client. If this drive sits in a bay
+    // with its own client, tokens from bay 1's client would break its refresh
+    // (a refresh token only works with the client that issued it). So just
+    // sign in and leave the drive's stored tokens alone.
+    if (
+      stateRow.flow === 'login' &&
+      existingAccount &&
+      credentialsForBay(existingAccount.bayIndex).clientId !== credentialsForBay(1).clientId
+    ) {
+      await startSession(userId, { userAgent: req.headers.get('user-agent') ?? undefined })
+      return back(stateRow.returnTo)
+    }
 
     // Google only issues a refresh token on first consent. Reuse the stored one
     // on reconnect rather than orphaning the account.
