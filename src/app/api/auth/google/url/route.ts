@@ -20,9 +20,20 @@ export const GET = apiHandler(async (req: NextRequest) => {
   const flow = claims && requested !== 'login' ? 'connect' : 'login'
   const returnTo = req.nextUrl.searchParams.get('returnTo') ?? (flow === 'connect' ? '/accounts' : '/')
 
+  // Repairing a specific drive: reuse its bay (a refresh token only works with
+  // the OAuth client that issued it) and pre-select its Google account.
+  const accountId = req.nextUrl.searchParams.get('account')
+  const repairing =
+    flow === 'connect' && accountId
+      ? await prisma.connectedAccount.findFirst({
+          where: { id: accountId, userId: claims!.sub, provider: 'google_drive' },
+          select: { bayIndex: true, email: true },
+        })
+      : null
+
   // Reserve the slot now so the consent screen and the callback agree on
   // which bay, and so the right OAuth client is used for both legs.
-  const bayIndex = flow === 'connect' ? await nextFreeBay(claims!.sub) : 1
+  const bayIndex = repairing ? repairing.bayIndex : flow === 'connect' ? await nextFreeBay(claims!.sub) : 1
 
   const state = randomToken()
   await prisma.oauthState.create({
@@ -36,7 +47,7 @@ export const GET = apiHandler(async (req: NextRequest) => {
     },
   })
 
-  const url = buildConsentUrl(state, bayIndex)
+  const url = buildConsentUrl(state, bayIndex, { loginHint: repairing?.email })
   if (req.nextUrl.searchParams.get('redirect') === '1') return NextResponse.redirect(url)
   return NextResponse.json({ url })
 })

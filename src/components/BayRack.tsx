@@ -104,7 +104,7 @@ export function BayRack({ bays, nextBayIndex }: { bays: Bay[]; nextBayIndex?: nu
                   </a>
                 ) : bay.state === 'degraded' ? (
                   <a
-                    href="/api/auth/google/url?flow=connect&redirect=1&returnTo=/"
+                    href={`/api/auth/google/url?flow=connect&redirect=1&returnTo=/${bay.accountId ? `&account=${bay.accountId}` : ''}`}
                     className="flex items-center gap-1.5 rounded-sm border border-alarm/40 px-2.5 py-1.5 text-[11px] text-alarm transition-colors hover:bg-alarm/10"
                   >
                     <RotateCw className="h-3 w-3" strokeWidth={2} />
