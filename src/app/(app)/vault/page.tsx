@@ -195,12 +195,17 @@ function ReconnectNotice({ drives }: { drives: VaultState['needsReconnect'] }) {
           secret files. Nothing already stored is affected.
         </p>
       </div>
-      <a
-        href="/api/auth/google/url?flow=connect&redirect=1&returnTo=/vault"
-        className="shrink-0 rounded-sm border border-vault-dim px-2.5 py-1.5 text-xs text-vault transition-colors hover:bg-vault/10"
-      >
-        Reconnect
-      </a>
+      <div className="flex shrink-0 flex-wrap gap-2">
+        {drives.map((d) => (
+          <a
+            key={d.id}
+            href={`/api/auth/google/url?flow=connect&redirect=1&returnTo=/vault&account=${d.id}`}
+            className="rounded-sm border border-vault-dim px-2.5 py-1.5 text-xs text-vault transition-colors hover:bg-vault/10"
+          >
+            {drives.length === 1 ? 'Reconnect' : `Reconnect ${d.email}`}
+          </a>
+        ))}
+      </div>
     </div>
   )
 }

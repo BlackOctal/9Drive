@@ -16,7 +16,11 @@ const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3'
 export const FOLDER_MIME = 'application/vnd.google-apps.folder'
 export const APP_FOLDER_NAME = '9drive'
 
-export function buildConsentUrl(state: string, bay: number, options: { forceConsent?: boolean } = {}) {
+export function buildConsentUrl(
+  state: string,
+  bay: number,
+  options: { forceConsent?: boolean; loginHint?: string } = {},
+) {
   const params = new URLSearchParams({
     client_id: credentialsForBay(bay).clientId,
     redirect_uri: GOOGLE_REDIRECT_URI,
@@ -29,6 +33,9 @@ export function buildConsentUrl(state: string, bay: number, options: { forceCons
     // account with no refresh token is dead the moment its hour is up.
     prompt: options.forceConsent === false ? 'select_account' : 'consent select_account',
   })
+  // Pre-selects this Google account on the chooser, so repairing a drive opens
+  // that drive's account rather than whichever one the browser is signed into.
+  if (options.loginHint) params.set('login_hint', options.loginHint)
   return `https://accounts.google.com/o/oauth2/v2/auth?${params}`
 }
 
@@ -78,24 +85,50 @@ export async function getAccessToken(account: ConnectedAccount): Promise<string>
   // Refresh must use the same client that issued the token, so it is keyed
   // to the bay the drive sits in.
   const { clientId, clientSecret } = credentialsForBay(account.bayIndex)
-  const res = await fetch(OAUTH_TOKEN_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      client_id: clientId,
-      client_secret: clientSecret,
-      refresh_token: decrypt(account.refreshTokenEncrypted),
-      grant_type: 'refresh_token',
-    }),
+  const body = new URLSearchParams({
+    client_id: clientId,
+    client_secret: clientSecret,
+    refresh_token: decrypt(account.refreshTokenEncrypted),
+    grant_type: 'refresh_token',
   })
 
-  if (!res.ok) {
-    const message = await res.text()
+  // Only `invalid_grant` means the grant itself is gone (revoked, expired,
+  // Testing-mode 7-day limit, password reset). Anything else — Google 5xx,
+  // rate limiting, a network blip — is transient: retry, and if it still
+  // fails, surface the error without kicking the drive out of rotation.
+  let res: Response | null = null
+  let failure = ''
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, 500 * 2 ** (attempt - 1)))
+    try {
+      res = await fetch(OAUTH_TOKEN_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body,
+      })
+    } catch (error) {
+      res = null
+      failure = error instanceof Error ? error.message : String(error)
+      continue
+    }
+    if (res.ok) break
+    failure = await res.text()
+    if (res.status < 500 && res.status !== 429) break
+  }
+
+  if (!res || !res.ok) {
+    if (res && isRevokedGrant(failure)) {
+      await prisma.connectedAccount.update({
+        where: { id: account.id },
+        data: { status: 'reauth_required', lastError: `Token refresh failed: ${failure.slice(0, 400)}` },
+      })
+      throw new Error(`${account.email} needs to be reconnected.`)
+    }
     await prisma.connectedAccount.update({
       where: { id: account.id },
-      data: { status: 'reauth_required', lastError: `Token refresh failed: ${message.slice(0, 400)}` },
+      data: { lastError: `Token refresh failed (will retry): ${failure.slice(0, 400)}` },
     })
-    throw new Error(`${account.email} needs to be reconnected.`)
+    throw new Error(`Could not refresh ${account.email} right now. Try again shortly.`)
   }
 
   const tokens: TokenResponse = await res.json()
@@ -104,12 +137,22 @@ export async function getAccessToken(account: ConnectedAccount): Promise<string>
     where: { id: account.id },
     data: {
       accessTokenEncrypted: encrypt(tokens.access_token),
+      // Google can rotate the refresh token; keep the newest one.
+      ...(tokens.refresh_token ? { refreshTokenEncrypted: encrypt(tokens.refresh_token) } : {}),
       tokenExpiresAt: expiresAt,
       status: 'connected',
       lastError: null,
     },
   })
   return tokens.access_token
+}
+
+function isRevokedGrant(body: string): boolean {
+  try {
+    return (JSON.parse(body) as { error?: string }).error === 'invalid_grant'
+  } catch {
+    return body.includes('invalid_grant')
+  }
 }
 
 async function driveFetch(token: string, path: string, init: RequestInit = {}) {

@@ -148,7 +148,7 @@ export default function AccountsPage() {
                     <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
                       {broken && (
                         <a
-                          href="/api/auth/google/url?flow=connect&redirect=1&returnTo=/accounts"
+                          href={`/api/auth/google/url?flow=connect&redirect=1&returnTo=/accounts&account=${account.id}`}
                           className="rounded-sm border border-warn/40 px-2.5 py-1.5 text-xs text-warn transition-colors hover:bg-warn/10"
                         >
                           Reconnect
